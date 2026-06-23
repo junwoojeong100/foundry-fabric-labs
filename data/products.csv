@@ -1,0 +1,13 @@
+ProductID,ProductName,Category,UnitPrice
+1,Contoso Wireless Mouse,Accessories,24.99
+2,Contoso Mechanical Keyboard,Accessories,89.0
+3,Contoso USB-C Hub,Accessories,39.5
+4,"Contoso 27"" Monitor",Displays,229.0
+5,Contoso 4K Monitor,Displays,459.0
+6,Contoso Laptop Stand,Accessories,34.0
+7,Contoso Noise-Cancel Headset,Audio,149.0
+8,Contoso Webcam HD,Audio,69.0
+9,Contoso Docking Station,Accessories,179.0
+10,Contoso Ultrabook 14,Computers,1199.0
+11,Contoso Ultrabook 16,Computers,1549.0
+12,Contoso Tablet 11,Computers,649.0

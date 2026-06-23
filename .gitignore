@@ -1,0 +1,6 @@
+.env
+__pycache__/
+*.pyc
+# az bicep build output
+scripts/bicep/*.json
+.venv/

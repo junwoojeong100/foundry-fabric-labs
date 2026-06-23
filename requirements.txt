@@ -1,0 +1,12 @@
+# Python deps for the Foundry <-> Fabric OneLake lab scripts.
+# Install:  python3 -m pip install -r requirements.txt
+azure-identity>=1.19
+azure-ai-projects>=2.2.0            # Foundry agents + connections (Prompt Agent API)
+azure-storage-file-datalake>=12.17  # OneLake upload (scripts/20)
+python-dotenv>=1.0                  # auto-load .env in every script
+deltalake>=0.18                     # write Delta tables to OneLake directly (scripts/26)
+pyarrow>=15                         # read CSV -> Arrow for deltalake (scripts/26)
+
+# NOTE: fabric-data-agent-sdk (used by scripts/35) is NOT installed here -- it only
+# runs inside the Fabric Spark runtime (needs Python 3.10-3.12 + synapse/sempy), so
+# configure + publish the Data Agent in the Fabric portal instead (see guide/04).

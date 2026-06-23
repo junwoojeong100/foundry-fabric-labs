@@ -1,0 +1,9 @@
+CustomerID,CustomerName,Region,Segment
+1,Northwind Traders,West,Enterprise
+2,Fabrikam Inc.,East,Enterprise
+3,Tailwind Retail,Central,SMB
+4,Adventure Works,West,SMB
+5,Wide World Importers,East,Enterprise
+6,Proseware LLC,South,SMB
+7,Litware Co.,Central,Startup
+8,Fourth Coffee,South,Startup
