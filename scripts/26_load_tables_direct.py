@@ -1,95 +1,256 @@
 #!/usr/bin/env python3
 """
-26 - Load the demo CSVs into OneLake **Delta tables** directly (no Spark notebook).
+26 - Load uploaded OneLake CSV files into Lakehouse Delta tables.
 
-Alternative to the notebook in 25_load_tables_notebook.py. Writes managed Delta
-tables straight into the lakehouse 'Tables/' area using delta-rs, so the Fabric
-Data Agent can query products / customers / sales immediately.
+Uses the official Fabric Lakehouse Load Table REST API (preview), the
+programmatic equivalent of the portal's "Load to tables" action. Run
+`python3 scripts/20_upload_to_onelake.py` first so these files exist:
 
-How: Delta tables placed under <lakehouse>/Tables/<name> are auto-discovered by
-Fabric as managed tables. We address OneLake by GUID (friendly names may be
-disabled) and authenticate with an az-login storage token.
+    Files/raw/products.csv
+    Files/raw/customers.csv
+    Files/raw/sales.csv
 
-Prereq: lakehouse exists (run 15) and CSVs uploaded is NOT required (this reads
-local data/*.csv directly). Needs: pip install deltalake pyarrow
+The operation overwrites the three managed tables, waits for every
+long-running operation to finish, and refreshes the Lakehouse SQL endpoint
+metadata before returning.
 
-Env:    FABRIC_WORKSPACE_ID (or _NAME), FABRIC_LAKEHOUSE_NAME
-Usage:  python3 26_load_tables_direct.py
+Permissions: Workspace Contributor or higher and write access to the lakehouse.
+Env:         FABRIC_WORKSPACE_ID (or _NAME), FABRIC_LAKEHOUSE_NAME
+Usage:       python3 scripts/26_load_tables_direct.py
 """
 import json
 import os
 import sys
+import time
+import urllib.error
 import urllib.request
 
-import pyarrow as pa
-import pyarrow.csv as pacsv
-from azure.identity import DefaultAzureCredential
-from deltalake import write_deltalake
+from azure.identity import AzureCliCredential
+from dotenv import find_dotenv, load_dotenv
 
-try:
-    from dotenv import load_dotenv, find_dotenv
-    load_dotenv(find_dotenv(usecwd=True) or os.path.join(os.path.dirname(__file__), "..", ".env"))
-except Exception:  # noqa: BLE001
-    pass
+load_dotenv(find_dotenv(usecwd=True) or os.path.join(os.path.dirname(__file__), "..", ".env"))
 
 FABRIC_API = "https://api.fabric.microsoft.com/v1"
-HERE = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(HERE, "..", "data")
-
-# Per-table column types (others are inferred). Dates -> date32 for clean
-# time-based questions in the Data Agent.
-COLUMN_TYPES = {
-    "sales": {"OrderDate": pa.date32()},
-}
+TABLES = ("products", "customers", "sales")
+_CRED = AzureCliCredential()
 
 
-def _fabric_get(path, cred):
-    token = cred.get_token("https://api.fabric.microsoft.com/.default").token
-    req = urllib.request.Request(f"{FABRIC_API}{path}")
+def _request(method, path, body=None):
+    url = path if path.startswith("http") else f"{FABRIC_API}{path}"
+    token = _CRED.get_token("https://api.fabric.microsoft.com/.default").token
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
     req.add_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(req) as r:
-        return json.loads(r.read().decode())
+    req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as response:
+            raw = response.read().decode()
+            return (
+                response.status,
+                dict(response.headers.items()),
+                json.loads(raw) if raw else {},
+            )
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode()
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = {"raw": raw}
+        return exc.code, dict(exc.headers.items()), parsed
 
 
-def _resolve_ids(cred):
-    wsid = os.environ.get("FABRIC_WORKSPACE_ID")
-    if not wsid:
-        name = os.environ.get("FABRIC_WORKSPACE_NAME")
-        wsid = next((w["id"] for w in _fabric_get("/workspaces", cred).get("value", [])
-                     if w.get("displayName") == name), None)
-        if not wsid:
-            sys.exit(f"Workspace '{name}' not found; set FABRIC_WORKSPACE_ID.")
-    lh_name = os.environ.get("FABRIC_LAKEHOUSE_NAME", "maf_lakehouse")
-    lhid = next((lh["id"] for lh in _fabric_get(f"/workspaces/{wsid}/lakehouses", cred).get("value", [])
-                 if lh.get("displayName") == lh_name), None)
-    if not lhid:
-        sys.exit(f"Lakehouse '{lh_name}' not found. Run 15_setup_fabric_workspace.py first.")
-    return wsid, lhid
+def _header(headers, name):
+    return next((value for key, value in headers.items() if key.lower() == name.lower()), None)
+
+
+def _list(path):
+    items = []
+    next_path = path
+    while next_path:
+        status, _, body = _request("GET", next_path)
+        if status != 200:
+            sys.exit(f"Fabric API list failed (HTTP {status}, {next_path}): {body}")
+        items.extend(body.get("value", body.get("data", [])))
+        next_path = body.get("continuationUri")
+    return items
+
+
+def _resolve_ids():
+    workspace_id = os.environ.get("FABRIC_WORKSPACE_ID", "").strip()
+    if not workspace_id:
+        workspace_name = os.environ.get("FABRIC_WORKSPACE_NAME", "").strip()
+        if not workspace_name:
+            sys.exit("Set FABRIC_WORKSPACE_ID or FABRIC_WORKSPACE_NAME.")
+        matches = [
+            workspace
+            for workspace in _list("/workspaces")
+            if workspace.get("displayName") == workspace_name
+        ]
+        if len(matches) > 1:
+            sys.exit(
+                f"Multiple workspaces named '{workspace_name}' were found. "
+                "Set FABRIC_WORKSPACE_ID to the intended workspace GUID."
+            )
+        if not matches:
+            sys.exit(f"Workspace '{workspace_name}' not found; set FABRIC_WORKSPACE_ID.")
+        workspace_id = matches[0]["id"]
+
+    lakehouse_name = (
+        os.environ.get("FABRIC_LAKEHOUSE_NAME", "").strip() or "maf_lakehouse"
+    )
+    matches = [
+        lakehouse
+        for lakehouse in _list(f"/workspaces/{workspace_id}/lakehouses")
+        if lakehouse.get("displayName") == lakehouse_name
+    ]
+    if len(matches) > 1:
+        sys.exit(
+            f"Multiple lakehouses named '{lakehouse_name}' were found in workspace "
+            f"{workspace_id}; use a unique item name."
+        )
+    if not matches:
+        sys.exit(
+            f"Lakehouse '{lakehouse_name}' not found. "
+            "Run python3 scripts/15_setup_fabric_workspace.py first."
+        )
+    lakehouse_id = matches[0]["id"]
+    return workspace_id, lakehouse_id
+
+
+def _wait_operation(headers, label):
+    location = _header(headers, "Location")
+    if not location:
+        sys.exit(f"{label} returned no Location header.")
+    delay = int(_header(headers, "Retry-After") or 5)
+    for _ in range(120):
+        time.sleep(max(delay, 1))
+        status, next_headers, body = _request("GET", location)
+        if status not in (200, 201, 202):
+            sys.exit(f"{label} polling failed (HTTP {status}): {body}")
+        state = body.get("status", body.get("Status"))
+        normalized = str(state).lower()
+        if normalized in ("succeeded", "completed", "3"):
+            return body, next_headers
+        if normalized in ("failed", "cancelled", "canceled", "4"):
+            sys.exit(f"{label} failed: {body}")
+        delay = int(_header(next_headers, "Retry-After") or delay)
+    sys.exit(f"{label} did not finish within the expected time.")
+
+
+def _refresh_sql_endpoint(workspace_id, lakehouse_id):
+    sql_endpoint = None
+    for _ in range(60):
+        status, _, lakehouse = _request(
+            "GET", f"/workspaces/{workspace_id}/lakehouses/{lakehouse_id}"
+        )
+        if status != 200:
+            sys.exit(f"Lakehouse lookup failed (HTTP {status}): {lakehouse}")
+        sql_endpoint = (
+            lakehouse.get("properties", {}).get("sqlEndpointProperties", {})
+        )
+        state = str(sql_endpoint.get("provisioningStatus", "")).lower()
+        if state == "success" and sql_endpoint.get("id"):
+            break
+        if state in ("failed", "error"):
+            sys.exit(f"SQL endpoint provisioning failed: {sql_endpoint}")
+        time.sleep(5)
+    else:
+        sys.exit("SQL endpoint did not become ready within 5 minutes.")
+
+    status, headers, response = _request(
+        "POST",
+        (
+            f"/workspaces/{workspace_id}/sqlEndpoints/{sql_endpoint['id']}"
+            "/refreshMetadata"
+        ),
+        {
+            "recreateTables": False,
+            "timeout": {"value": 15, "timeUnit": "Minutes"},
+        },
+    )
+    if status == 202:
+        response, final_headers = _wait_operation(
+            headers, "SQL endpoint metadata refresh"
+        )
+        result_url = _header(final_headers, "Location")
+        if not result_url or not result_url.rstrip("/").endswith("/result"):
+            operation_id = _header(headers, "x-ms-operation-id")
+            if operation_id:
+                result_url = f"{FABRIC_API}/operations/{operation_id}/result"
+        if result_url:
+            status, _, response = _request("GET", result_url)
+        if not result_url or status != 200:
+            sys.exit(
+                "SQL endpoint metadata refresh completed without a readable "
+                f"result (HTTP {status if result_url else 'n/a'}): {response}"
+            )
+    elif status != 200:
+        sys.exit(
+            f"SQL endpoint metadata refresh failed (HTTP {status}): {response}"
+        )
+
+    statuses = {
+        item.get("tableName"): item
+        for item in response.get("value", [])
+        if item.get("tableName") in TABLES
+    }
+    if set(statuses) != set(TABLES):
+        sys.exit(
+            "SQL endpoint metadata refresh did not report every target table: "
+            f"{statuses}"
+        )
+    invalid = {
+        name: item
+        for name, item in statuses.items()
+        if item.get("status") != "Success"
+        and not (
+            item.get("status") == "NotRun"
+            and item.get("lastSuccessfulSyncDateTime")
+        )
+    }
+    if invalid:
+        sys.exit(f"SQL endpoint metadata refresh reported failures: {invalid}")
+    print("SQL endpoint metadata refresh completed.")
 
 
 def main():
-    import glob
-    cred = DefaultAzureCredential()
-    wsid, lhid = _resolve_ids(cred)
-    storage_token = cred.get_token("https://storage.azure.com/.default").token
-    opts = {"bearer_token": storage_token, "account_name": "onelake"}
+    workspace_id, lakehouse_id = _resolve_ids()
 
-    csvs = sorted(glob.glob(os.path.join(DATA_DIR, "*.csv")))
-    if not csvs:
-        sys.exit("No CSVs found. Run: python3 ../data/generate_data.py")
+    for table in TABLES:
+        body = {
+            "relativePath": f"Files/raw/{table}.csv",
+            "pathType": "File",
+            "mode": "Overwrite",
+            "recursive": False,
+            "formatOptions": {
+                "format": "Csv",
+                "header": True,
+                "delimiter": ",",
+            },
+        }
+        status, headers, response = _request(
+            "POST",
+            f"/workspaces/{workspace_id}/lakehouses/{lakehouse_id}/tables/{table}/load",
+            body,
+        )
+        if status != 202:
+            sys.exit(f"Failed to start load for '{table}' (HTTP {status}): {response}")
+        print(f"Loading '{table}' ...")
+        _wait_operation(headers, f"Load operation for '{table}'")
+        print(f"  loaded '{table}'")
 
-    for path in csvs:
-        table = os.path.splitext(os.path.basename(path))[0]
-        convert = None
-        if table in COLUMN_TYPES:
-            convert = pacsv.ConvertOptions(column_types=COLUMN_TYPES[table])
-        data = pacsv.read_csv(path, convert_options=convert)
-        uri = f"abfss://{wsid}@onelake.dfs.fabric.microsoft.com/{lhid}/Tables/{table}"
-        write_deltalake(uri, data, mode="overwrite", storage_options=opts)
-        print(f"  loaded Delta table '{table}': {data.num_rows} rows")
-
-    print("\nDone. Tables/products, Tables/customers, Tables/sales are ready.")
-    print("In the lakehouse, click 'Refresh' on Tables if they don't show immediately.")
+    for _ in range(24):
+        discovered = {
+            item.get("name")
+            for item in _list(f"/workspaces/{workspace_id}/lakehouses/{lakehouse_id}/tables")
+        }
+        missing = set(TABLES) - discovered
+        if not missing:
+            _refresh_sql_endpoint(workspace_id, lakehouse_id)
+            print("\nDone. Managed Delta tables products, customers, and sales are ready.")
+            return
+        time.sleep(5)
+    sys.exit(f"Load completed, but these tables weren't discovered: {sorted(missing)}")
 
 
 if __name__ == "__main__":
