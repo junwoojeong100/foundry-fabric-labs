@@ -2,51 +2,66 @@
 """
 30 - Resolve the Foundry "Microsoft Fabric" connection and print its connection ID.
 
-The connection itself is created once in the Foundry portal (verified path):
-    Foundry portal > your project > Management center > Connected resources
-    > + New connection > Microsoft Fabric
-        workspace-id = <FABRIC_WORKSPACE_ID>   (Is secret)
-        artifact-id  = <FABRIC_DATA_AGENT_ID>  (Is secret)
-        name         = <FABRIC_CONNECTION_NAME>
+Create the connection either:
+  * in the agent UI: Add knowledge > Microsoft Fabric > New connection, or
+  * with scripts/32_create_fabric_connection.sh.
+
+Use these custom keys and select "Is Secret" in the UI:
+    workspace-id = <FABRIC_WORKSPACE_ID>
+    artifact-id  = <FABRIC_DATA_AGENT_ID>
 Both GUIDs come from the *published* data agent URL:
     https://fabric.microsoft.com/groups/<workspace-id>/aiskills/<artifact-id>
 
-This helper just looks the connection up by name and prints the full ID that
-scripts 40/50 need (FABRIC_PROJECT_CONNECTION_ID).
+This helper looks the connection up by name and prints its full resource ID.
 
 Env:    PROJECT_ENDPOINT, FABRIC_CONNECTION_NAME
-Usage:  python3 30_get_fabric_connection.py
+Usage:  python3 scripts/30_get_fabric_connection.py
 """
 import os
 import sys
 
-from azure.identity import DefaultAzureCredential
 from azure.ai.projects import AIProjectClient
+from azure.core.exceptions import HttpResponseError
+from azure.identity import AzureCliCredential
+from dotenv import find_dotenv, load_dotenv
 
-try:  # auto-load .env from repo root if python-dotenv is installed
-    from dotenv import load_dotenv, find_dotenv
-    load_dotenv(find_dotenv(usecwd=True) or os.path.join(os.path.dirname(__file__), "..", ".env"))
-except Exception:  # noqa: BLE001
-    pass
+load_dotenv(find_dotenv(usecwd=True) or os.path.join(os.path.dirname(__file__), "..", ".env"))
+
+
+def _required_env(name):
+    value = os.environ.get(name, "").strip()
+    if not value:
+        sys.exit(f"Set {name} in .env.")
+    return value
 
 
 def main():
-    endpoint = os.environ["PROJECT_ENDPOINT"]
-    name = os.environ.get("FABRIC_CONNECTION_NAME", "fabric-onelake-conn")
+    endpoint = _required_env("PROJECT_ENDPOINT")
+    name = os.environ.get("FABRIC_CONNECTION_NAME", "").strip() or "fabric-onelake-conn"
 
-    project = AIProjectClient(endpoint=endpoint, credential=DefaultAzureCredential())
-    try:
-        conn = project.connections.get(name)
-    except Exception as e:  # noqa: BLE001
-        print(f"Connection '{name}' not found ({type(e).__name__}).")
-        print("Create it in the portal first (see the docstring at the top of this file).")
-        sys.exit(1)
+    with AIProjectClient(endpoint=endpoint, credential=AzureCliCredential()) as project:
+        try:
+            conn = project.connections.get(name)
+        except HttpResponseError as exc:
+            print(f"Connection '{name}' lookup failed: {exc}", file=sys.stderr)
+            if exc.status_code == 404:
+                print(
+                    "Create it through Add knowledge or run "
+                    "./scripts/32_create_fabric_connection.sh.",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    "Verify PROJECT_ENDPOINT, Azure CLI user login, and Foundry RBAC.",
+                    file=sys.stderr,
+                )
+            sys.exit(1)
 
-    print(f"name      : {conn.name}")
-    print(f"id        : {conn.id}")
-    print(f"category  : {getattr(conn, 'category', getattr(conn, 'type', '?'))}")
-    print("\nExport it for the next scripts:")
-    print(f'  export FABRIC_PROJECT_CONNECTION_ID="{conn.id}"')
+        print(f"name      : {conn.name}")
+        print(f"id        : {conn.id}")
+        print(f"category  : {getattr(conn, 'category', getattr(conn, 'type', '?'))}")
+        print("\nOptional export for direct REST examples:")
+        print(f'  export FABRIC_PROJECT_CONNECTION_ID="{conn.id}"')
 
 
 if __name__ == "__main__":
