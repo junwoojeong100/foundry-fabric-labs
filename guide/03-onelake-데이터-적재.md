@@ -52,7 +52,8 @@ python3 scripts/26_load_tables_direct.py
 테이블로 덮어쓰고, 각 비동기 작업·테이블 검색·SQL analytics endpoint metadata refresh
 완료를 확인합니다. 이 API와 Foundry 연동은 Preview이므로 프로덕션에서는 조직의
 배포·검증 절차를 별도로 적용하세요.
-SQL endpoint refresh에는 워크스페이스 Contributor 이상이 필요합니다.
+SQL endpoint refresh에는 워크스페이스 Contributor 이상이 필요하며, 스크립트가 Preview
+API의 필수 `preview=true` 확인 매개 변수를 자동으로 추가합니다.
 
 ### 방법 2) Fabric Notebook
 
