@@ -49,6 +49,7 @@ flowchart LR
 | `scripts/32_create_fabric_connection.sh` | Foundry Fabric 연결 자동 생성(UI 대안) |
 | `scripts/40_create_agent.py` | Fabric 도구가 부착된 에이전트 버전 생성 |
 | `scripts/50_invoke_agent.py` | Responses API로 에이전트 테스트 |
+| `tests/test_lab.py` | REST 인증·API 계약·결정적 기대값 회귀 테스트 |
 
 ## 필수 요건
 
@@ -143,6 +144,17 @@ FORCE_TOOL=1 python3 scripts/50_invoke_agent.py
 Python 스크립트와 저장소의 셸 스크립트는 루트 `.env`를 자동으로 읽습니다. 반면 아래처럼
 직접 실행하는 `az` 명령은 `.env`를 현재 셸에 먼저 로드해야 합니다. 새 셸을 열면 먼저
 `source .venv/bin/activate`를 실행합니다.
+
+## 로컬 검증
+
+Azure 리소스를 변경하지 않는 회귀 검사는 다음과 같이 실행합니다.
+
+```bash
+python3 -m unittest discover -s tests -v
+python3 -m compileall -q data scripts tests
+bash -n scripts/*.sh
+az bicep build --file scripts/bicep/fabric-capacity.bicep --stdout >/dev/null
+```
 
 ## 합격 기준
 

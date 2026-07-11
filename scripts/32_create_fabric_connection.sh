@@ -34,7 +34,8 @@ for value in "$AZURE_SUBSCRIPTION_ID" "$FABRIC_WORKSPACE_ID" "$FABRIC_DATA_AGENT
   fi
 done
 
-URL="https://management.azure.com/subscriptions/${AZURE_SUBSCRIPTION_ID}/resourceGroups/${AZURE_RESOURCE_GROUP}/providers/Microsoft.CognitiveServices/accounts/${FOUNDRY_ACCOUNT_NAME}/projects/${FOUNDRY_PROJECT_NAME}/connections/${FABRIC_CONNECTION_NAME}?api-version=2025-04-01-preview"
+API_VERSION=2025-06-01
+URL="https://management.azure.com/subscriptions/${AZURE_SUBSCRIPTION_ID}/resourceGroups/${AZURE_RESOURCE_GROUP}/providers/Microsoft.CognitiveServices/accounts/${FOUNDRY_ACCOUNT_NAME}/projects/${FOUNDRY_PROJECT_NAME}/connections/${FABRIC_CONNECTION_NAME}?api-version=${API_VERSION}"
 
 BODY=$(cat <<JSON
 {

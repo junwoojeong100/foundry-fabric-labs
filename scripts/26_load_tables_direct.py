@@ -161,7 +161,7 @@ def _refresh_sql_endpoint(workspace_id, lakehouse_id):
         "POST",
         (
             f"/workspaces/{workspace_id}/sqlEndpoints/{sql_endpoint['id']}"
-            "/refreshMetadata"
+            "/refreshMetadata?preview=true"
         ),
         {
             "recreateTables": False,
